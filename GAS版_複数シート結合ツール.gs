@@ -29,9 +29,29 @@ function onOpen() {
 function norm_(v) {
   if (v === null || v === undefined) return '';
   if (Object.prototype.toString.call(v) === '[object Date]') {
-    return v.toISOString().slice(0, 10);
+    return dateStr_(v);
   }
   return String(v).normalize('NFKC').replace(/\s+/g, ' ').trim();
+}
+
+/** 日付を yyyy-MM-dd に（スクリプトのタイムゾーンの暦日。toISOString はUTC換算で1日ずれるため使わない） */
+function dateStr_(d) {
+  var m = d.getMonth() + 1;
+  var day = d.getDate();
+  return d.getFullYear() + '-' + (m < 10 ? '0' + m : m) + '-' + (day < 10 ? '0' + day : day);
+}
+
+/**
+ * 出力の各列を「文字列として書く列」かどうか判定する。
+ * 数値だけ（空欄は可）の列は数値のまま、それ以外は文字列（電話番号の先頭0落ち・日付の自動変換を防ぐ）。
+ * rows: データ行（見出しを除く）、width: 列数
+ */
+function textColumnFlags_(rows, width) {
+  var flags = [];
+  for (var c = 0; c < width; c++) {
+    flags.push(!rows.every(function (r) { return r[c] === '' || typeof r[c] === 'number'; }));
+  }
+  return flags;
 }
 
 /**
@@ -109,12 +129,17 @@ function mergeAllSheets() {
 
   var name = OUTPUT_PREFIX + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd_HHmmss');
   var out = ss.insertSheet(name);
-  var all = [res.header].concat(res.rows);
-  var range = out.getRange(1, 1, all.length, res.header.length);
-  range.setNumberFormat('@'); // 電話番号などの先頭0落ち・日付の自動変換を防止
-  range.setValues(all.map(function (row) {
+  var width = res.header.length;
+  var body = res.rows.map(function (row) {
     return row.map(function (c) { return Object.prototype.toString.call(c) === '[object Date]' ? norm_(c) : c; });
-  }));
+  });
+  var flags = textColumnFlags_(body, width);
+  flags.forEach(function (isText, c) {
+    // 文字列の列だけ書式を「書式なしテキスト」にする（数値の列は数値のまま右寄せで出力）
+    if (isText) out.getRange(1, c + 1, body.length + 1, 1).setNumberFormat('@');
+  });
+  out.getRange(1, 1, body.length + 1, width).setValues([res.header].concat(body));
+  var all = [res.header].concat(body);
   out.getRange(1, 1, 1, res.header.length)
     .setBackground(HEADER_COLOR).setFontColor('#ffffff').setFontWeight('bold');
   out.setFrozenRows(1);
@@ -165,7 +190,11 @@ function createSampleSheets() {
     if (old) ss.deleteSheet(old);
     var sh = ss.insertSheet(sheetName);
     var data = samples[n];
-    sh.getRange(1, 1, data.length, data[0].length).setNumberFormat('@').setValues(data);
+    data[0].forEach(function (h, c) {
+      // 日付列だけ文字列にして自動変換を防ぐ（数量・金額は数値のまま保存）
+      if (String(h).trim() === '日付') sh.getRange(1, c + 1, data.length, 1).setNumberFormat('@');
+    });
+    sh.getRange(1, 1, data.length, data[0].length).setValues(data);
     sh.getRange(1, 1, 1, data[0].length).setFontWeight('bold');
   });
   SpreadsheetApp.getUi().alert('サンプル3シート（' + SAMPLE_PREFIX + '売上_東京 / 大阪 / 名古屋）を作成しました。\n'
